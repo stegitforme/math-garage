@@ -171,6 +171,11 @@ h1{font-size:2.4em;background:linear-gradient(135deg,#ff3030,#ffcc00);
 .guided-col.done{color:var(--ok)}
 .guided-col.waiting{color:var(--muted)}
 .guided-carry{color:var(--accent2);font-size:.8em;font-weight:800}
+.carry-input{width:36px;height:36px;text-align:center;font-size:1.1em;font-weight:800;
+ background:var(--accent2);color:#000;border:2px solid var(--accent2);border-radius:8px;
+ font-family:"SF Mono",Menlo,monospace;padding:0;display:inline-block;vertical-align:middle}
+.carry-input:focus{outline:none;box-shadow:0 0 10px rgba(255,204,0,.5)}
+.carry-input.locked{background:transparent;color:var(--accent2);border-color:var(--accent2);font-size:.75em}
 .guided-prompt{text-align:center;margin:14px 0;font-size:1.1em;font-weight:700;color:var(--accent2)}
 </style>
 </head>
@@ -1139,7 +1144,7 @@ function renderQ(){
 function renderGuidedQ(q, match){
  const a = parseInt(match[1]), op = match[2], b = parseInt(match[3]);
  const answer = op === '+' ? a + b : a - b;
- const aStr = String(a), bStr = String(b), ansStr = String(Math.abs(answer));
+ const aStr = String(a), bStr = String(b);
  const maxLen = Math.max(aStr.length, bStr.length);
  const aDigits = aStr.padStart(maxLen,'0').split('').map(Number);
  const bDigits = bStr.padStart(maxLen,'0').split('').map(Number);
@@ -1171,59 +1176,39 @@ function renderGuidedQ(q, match){
   }
  }
 
- // State for guided mode
- CURR.guided = {q, op, a, b, answer, columns, aDigits, bDigits, maxLen, step:0, results:[], allCorrect:true};
+ // State: phase can be 'sum' (asking the column sum) or 'carry' (asking what to carry)
+ CURR.guided = {q, op, a, b, answer, columns, aDigits, bDigits, maxLen,
+  step:0, phase:'sum', results:[], carries:[], allCorrect:true};
 
  renderGuidedStep();
 }
 
-function renderGuidedStep(){
- const g = CURR.guided;
- const {op, a, b, columns, aDigits, bDigits, maxLen, step, results} = g;
- const body = document.getElementById('q-body');
- const colNames = ['ones','tens','hundreds','thousands'];
- // Current column index (right to left): step 0 = ones = index maxLen-1
- const colIdx = maxLen - 1 - step;
- const isExtraCarry = op==='+' && columns.length > maxLen && step >= maxLen;
- const totalSteps = columns.length - (op==='+' && columns[0].extraDigit ? 0 : 0);
- const realSteps = op==='+' ? columns.filter(c=>!c.extraDigit).length : columns.length;
-
- if(step >= realSteps){
-  // All columns done — show final result
-  finishGuided();
-  return;
- }
-
- const col = columns[columns.length - 1 - step]; // columns are stored left-to-right, we go right-to-left
- const colName = colNames[step] || `column ${step+1}`;
-
- // Build the visual with highlighting
- let html = `<div class="scene">
-  <div class="scene-title">📋 The Setup</div>
-  <div class="scene-text">${g.q.scene}</div>
- </div>`;
-
- // Show the stacked problem with current column highlighted
- html += `<div class="problem"><div class="wt">`;
-
- // Carry row (for addition)
+function buildGuidedVisual(g){
+ const {op, columns, aDigits, bDigits, maxLen, step, phase, results, carries} = g;
  const opSpacer = `<span style="display:inline-block;width:1.2em">&nbsp;</span>`;
+ let html = `<div class="wt">`;
+
+ // ===== CARRY ROW (addition only) =====
  if(op === '+'){
   let carryRow = '';
   for(let i=0; i<maxLen; i++){
-   const stepThatCarriesHere = maxLen - 1 - i;
-   const stepThatProducedIt = stepThatCarriesHere - 1;
-   let showCarry = false;
-   if(stepThatProducedIt >= 0 && stepThatProducedIt < step){
-    const producerCol = columns[columns.length - 1 - stepThatProducedIt];
-    if(producerCol && producerCol.newCarry) showCarry = true;
+   const thisStep = maxLen - 1 - i; // which step this column corresponds to
+   const carryForThisCol = carries[thisStep]; // carry that the user entered for this column
+
+   if(carryForThisCol !== undefined){
+    // User already entered this carry — show it locked
+    carryRow += `<span class="carry-input locked" style="padding:2px 8px">${carryForThisCol}</span>`;
+   } else if(phase === 'carry' && thisStep === step + 1){
+    // This is where the carry INPUT BOX goes — above the NEXT column
+    carryRow += `<input class="carry-input" id="carry-box" type="number" inputmode="numeric" maxlength="1" autocomplete="off">`;
+   } else {
+    carryRow += `<span class="guided-col" style="font-size:.75em;padding:2px 8px">&nbsp;</span>`;
    }
-   carryRow += `<span class="guided-col" style="color:var(--accent2);font-size:.75em;padding:2px 8px">${showCarry?'¹':'&nbsp;'}</span>`;
   }
   html += `<div class="row">${opSpacer}${carryRow}</div>`;
  }
 
- // Top number row
+ // ===== TOP NUMBER ROW =====
  let topRow = opSpacer;
  for(let i=0; i<maxLen; i++){
   const thisStep = maxLen - 1 - i;
@@ -1232,7 +1217,7 @@ function renderGuidedStep(){
  }
  html += `<div class="row">${topRow}</div>`;
 
- // Bottom number row with operator
+ // ===== BOTTOM NUMBER ROW =====
  let botRow = `<span class="guided-col" style="color:var(--accent2);font-weight:800;padding:4px 8px">${op==='+'?'+':'−'}</span>`;
  for(let i=0; i<maxLen; i++){
   const thisStep = maxLen - 1 - i;
@@ -1242,54 +1227,104 @@ function renderGuidedStep(){
  html += `<div class="row">${botRow}</div>`;
  html += `<div class="wt-line">${'&nbsp;&nbsp;&nbsp;'.repeat(maxLen)}</div>`;
 
- // Answer row (filled in as he goes)
+ // ===== ANSWER ROW =====
  let ansRow = opSpacer;
  for(let i=0; i<maxLen; i++){
   const thisStep = maxLen - 1 - i;
-  if(thisStep < step){
+  if(thisStep < step || (thisStep === step && phase === 'carry')){
    ansRow += `<span class="guided-col done">${results[thisStep]}</span>`;
-  } else if(thisStep === step){
+  } else if(thisStep === step && phase === 'sum'){
    ansRow += `<span class="guided-col active">?</span>`;
   } else {
    ansRow += `<span class="guided-col waiting">_</span>`;
   }
  }
  html += `<div class="row">${ansRow}</div>`;
- html += `</div></div>`; // close wt and problem
-
- // Prompt for this column
- if(op === '+'){
-  let prompt = `<b>${colName.toUpperCase()}:</b> What is ${col.da} + ${col.db}`;
-  if(col.carry) prompt += ` + ${col.carry} <span style="color:var(--accent2)">(carried)</span>`;
-  prompt += `?`;
-  html += `<div class="guided-prompt">${prompt}</div>`;
- } else {
-  let prompt = `<b>${colName.toUpperCase()}:</b> `;
-  if(col.borrow){
-   prompt += `${col.origA} is less than ${col.db}... <b style="color:var(--accent2)">borrow 1!</b> Now what is ${col.wa} − ${col.db}?`;
-  } else {
-   prompt += `What is ${col.da} − ${col.db}?`;
-  }
-  html += `<div class="guided-prompt">${prompt}</div>`;
- }
-
- // Answer input — multiple choice with small numbers
- const correctResult = col.result;
- const choices = makeChoices(correctResult, 4, op==='+'?18:9);
- html += '<div class="choices">';
- choices.forEach(c=>{
-  html += `<button class="choice" data-v="${c}">${c}</button>`;
- });
- html += '</div>';
- html += '<div class="feedback" id="fb"></div>';
-
- body.innerHTML = html;
- body.querySelectorAll('.choice').forEach(btn=>{
-  btn.onclick = ()=> handleGuidedAnswer(btn, correctResult, col);
- });
+ html += `</div>`;
+ return html;
 }
 
-function handleGuidedAnswer(btn, correct, col){
+function renderGuidedStep(){
+ const g = CURR.guided;
+ const {op, columns, maxLen, step, phase} = g;
+ const body = document.getElementById('q-body');
+ const colNames = ['ones','tens','hundreds','thousands'];
+ const realSteps = op==='+' ? columns.filter(c=>!c.extraDigit).length : columns.length;
+
+ if(step >= realSteps){
+  finishGuided();
+  return;
+ }
+
+ const col = columns[columns.length - 1 - step];
+ const colName = colNames[step] || `column ${step+1}`;
+
+ let html = `<div class="scene">
+  <div class="scene-title">📋 The Setup</div>
+  <div class="scene-text">${g.q.scene}</div>
+ </div>`;
+
+ // Show the stacked problem
+ html += `<div class="problem">${buildGuidedVisual(g)}</div>`;
+
+ if(phase === 'sum'){
+  // ===== PHASE 1: Ask the column sum =====
+  if(op === '+'){
+   let prompt = `<b>${colName.toUpperCase()}:</b> What is ${col.da} + ${col.db}`;
+   if(col.carry) prompt += ` + ${col.carry} <span style="color:var(--accent2)">(carried)</span>`;
+   prompt += `?`;
+   html += `<div class="guided-prompt">${prompt}</div>`;
+  } else {
+   let prompt = `<b>${colName.toUpperCase()}:</b> `;
+   if(col.borrow){
+    prompt += `${col.origA} is less than ${col.db}... <b style="color:var(--accent2)">borrow 1!</b> Now what is ${col.wa} − ${col.db}?`;
+   } else {
+    prompt += `What is ${col.da} − ${col.db}?`;
+   }
+   html += `<div class="guided-prompt">${prompt}</div>`;
+  }
+
+  // Multiple choice for the answer
+  const correctResult = col.result;
+  const choices = makeChoices(correctResult, 4, op==='+'?18:9);
+  html += '<div class="choices">';
+  choices.forEach(c=>{
+   html += `<button class="choice" data-v="${c}">${c}</button>`;
+  });
+  html += '</div>';
+  html += '<div class="feedback" id="fb"></div>';
+
+  body.innerHTML = html;
+  body.querySelectorAll('.choice').forEach(btn=>{
+   btn.onclick = ()=> handleGuidedSum(btn, correctResult, col);
+  });
+
+ } else if(phase === 'carry'){
+  // ===== PHASE 2: Ask what to carry =====
+  const nextColName = colNames[step+1] || 'next column';
+  html += `<div class="guided-prompt">You got <b>${col.colSum}</b>! Write down <b>${col.result}</b>.<br>What do you carry to the <b>${nextColName}</b>? Type it in the yellow box above! ☝️</div>`;
+  html += '<div class="feedback" id="fb"></div>';
+
+  body.innerHTML = html;
+
+  // Focus the carry input box
+  const carryBox = document.getElementById('carry-box');
+  if(carryBox){
+   carryBox.focus();
+   carryBox.onkeydown = e => {
+    if(e.key === 'Enter'){
+     checkCarryInput();
+    }
+   };
+   carryBox.oninput = () => {
+    // Auto-check when they type a digit
+    if(carryBox.value.length >= 1) setTimeout(checkCarryInput, 200);
+   };
+  }
+ }
+}
+
+function handleGuidedSum(btn, correct, col){
  const val = parseInt(btn.dataset.v);
  const fb = document.getElementById('fb');
  const g = CURR.guided;
@@ -1297,21 +1332,28 @@ function handleGuidedAnswer(btn, correct, col){
  if(val === correct){
   btn.classList.add('right');
   document.querySelectorAll('.choice').forEach(b=>b.disabled=true);
-  fb.className = 'feedback ok show';
 
-  let msg = `<b>✅ Yes!</b> `;
-  if(g.op === '+'){
-   msg += `${col.da} + ${col.db}${col.carry?' + '+col.carry:''} = ${col.colSum}`;
-   if(col.newCarry) msg += `. Write <b>${col.result}</b>, carry <b style="color:var(--accent2)">1</b> to the next column!`;
-  } else {
-   if(col.borrow) msg += `After borrowing: ${col.wa} − ${col.db} = ${col.result}`;
-   else msg += `${col.da} − ${col.db} = ${col.result}`;
-  }
-
+  // Store the written digit
   g.results[g.step] = col.result;
-  g.step++;
-  msg += `<div style="margin-top:10px"><button class="btn" onclick="renderGuidedStep()">Next column →</button></div>`;
-  fb.innerHTML = msg;
+
+  if(g.op === '+' && col.newCarry){
+   // There's a carry — transition to carry phase
+   fb.className = 'feedback ok show';
+   fb.innerHTML = `<b>✅ Yes!</b> ${col.da} + ${col.db}${col.carry?' + '+col.carry:''} = ${col.colSum}. Now carry the 1!
+    <div style="margin-top:10px"><button class="btn" onclick="startCarryPhase()">Enter the carry ☝️</button></div>`;
+  } else {
+   // No carry needed — move to next column
+   fb.className = 'feedback ok show';
+   let msg = `<b>✅ Yes!</b> `;
+   if(g.op === '+'){
+    msg += `${col.da} + ${col.db}${col.carry?' + '+col.carry:''} = ${col.colSum}`;
+   } else {
+    msg += col.borrow ? `After borrowing: ${col.wa} − ${col.db} = ${col.result}` : `${col.da} − ${col.db} = ${col.result}`;
+   }
+   g.step++;
+   msg += `<div style="margin-top:10px"><button class="btn" onclick="renderGuidedStep()">Next column →</button></div>`;
+   fb.innerHTML = msg;
+  }
  } else {
   btn.classList.add('wrong');
   fb.className = 'feedback no show';
@@ -1324,6 +1366,39 @@ function handleGuidedAnswer(btn, correct, col){
   }
   fb.innerHTML = `<b>❌ Not quite!</b> ${hint}`;
   setTimeout(()=>{btn.classList.remove('wrong');btn.disabled=false;fb.classList.remove('show')},1200);
+ }
+}
+
+function startCarryPhase(){
+ CURR.guided.phase = 'carry';
+ renderGuidedStep();
+}
+
+function checkCarryInput(){
+ const g = CURR.guided;
+ const carryBox = document.getElementById('carry-box');
+ const fb = document.getElementById('fb');
+ if(!carryBox) return;
+ const val = parseInt(carryBox.value);
+ const col = g.columns[g.columns.length - 1 - g.step];
+
+ if(val === col.newCarry){
+  // Correct carry!
+  carryBox.disabled = true;
+  carryBox.classList.add('locked');
+  g.carries[g.step + 1] = col.newCarry; // store carry for the NEXT column's display
+  g.step++;
+  g.phase = 'sum'; // reset to sum phase for next column
+  fb.className = 'feedback ok show';
+  fb.innerHTML = `<b>✅ Carry the 1!</b> Great job!
+   <div style="margin-top:10px"><button class="btn" onclick="renderGuidedStep()">Next column →</button></div>`;
+ } else {
+  // Wrong carry
+  fb.className = 'feedback no show';
+  fb.innerHTML = `<b>❌ Not quite!</b> When the sum is ${col.colSum} (10 or more), you carry a <b>1</b> to the next column.`;
+  carryBox.value = '';
+  carryBox.focus();
+  setTimeout(()=>fb.classList.remove('show'), 2000);
  }
 }
 
