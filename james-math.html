@@ -1383,7 +1383,12 @@ function handleGuidedSum(btn, correct, col){
    hint = col.borrow ? `Remember, we borrowed! ${col.wa} − ${col.db} = ?` : `${col.da} − ${col.db} = ?`;
   }
   fb.innerHTML = `<b>❌ Not quite!</b> ${hint}`;
-  setTimeout(()=>{btn.classList.remove('wrong');btn.disabled=false;fb.classList.remove('show')},1200);
+  setTimeout(()=>{
+   btn.classList.remove('wrong');btn.disabled=false;
+   // Only clear feedback if the child hasn't since answered correctly.
+   // (Otherwise this stale timer would hide the "Next column →" button.)
+   if(!document.querySelector('.choice.right')) fb.classList.remove('show');
+  },1200);
  }
 }
 
