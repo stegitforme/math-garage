@@ -1,0 +1,15 @@
+{
+  "rules": {
+    "families": {
+      "$code": {
+        ".read": "$code.length >= 32 && data.child('on').val() === true",
+        "players": {
+          "$player": {
+            ".write": "$code.length >= 32 && root.child('families').child($code).child('on').val() === true && newData.exists()",
+            ".validate": "$player.length <= 30 && newData.hasChildren(['xp', 'stars', 'streak']) && newData.child('xp').isNumber() && newData.child('stars').isNumber() && newData.child('streak').isNumber()"
+          }
+        }
+      }
+    }
+  }
+}

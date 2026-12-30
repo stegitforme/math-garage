@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>James's Math Garage 🏎️</title>
+<title>Math Garage 🏎️</title>
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -186,7 +188,7 @@ h1{font-size:2.4em;background:linear-gradient(135deg,#ff3030,#ffcc00);
 <body>
 <div class="wrap">
 <header>
- <h1>🏎️ James's Math Garage 🏁</h1>
+ <h1 id="garage-title">🏎️ Math Garage 🏁</h1>
  <div class="sub">3rd Grade Math · Powered by Porsches, Raptors & God's Word</div>
  <div id="player-badge" style="margin-top:10px;display:none;align-items:center;justify-content:center;gap:8px;font-size:.9em">
   <span style="color:var(--muted)">Playing as</span>
@@ -233,7 +235,7 @@ h1{font-size:2.4em;background:linear-gradient(135deg,#ff3030,#ffcc00);
 <div id="picker-overlay" style="display:none;position:fixed;inset:0;background:rgba(10,14,26,.95);z-index:2000;align-items:center;justify-content:center;padding:20px">
  <div style="background:var(--card);border:1px solid var(--border);border-radius:16px;padding:28px;max-width:480px;width:100%;text-align:center">
   <h2 style="font-size:1.6em;background:linear-gradient(135deg,#ff3030,#ffcc00);-webkit-background-clip:text;background-clip:text;color:transparent;margin-bottom:8px">Who's playing? 🏎️</h2>
-  <p style="color:var(--muted);margin-bottom:20px;font-size:.95em">Pick your name so your progress saves on every device.</p>
+  <p style="color:var(--muted);margin-bottom:20px;font-size:.95em">Pick your name to load your progress.</p>
   <div id="player-buttons" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px"></div>
   <div style="display:flex;gap:10px;align-items:center;margin-top:14px">
    <input id="custom-name" type="text" placeholder="Or type a new name…" maxlength="20" style="flex:1;padding:12px 14px;background:var(--card2);border:2px solid var(--border);color:var(--text);border-radius:10px;font-size:1em;font-family:inherit">
@@ -285,11 +287,61 @@ function ensureFirebase(){
 }
 
 // ===== PLAYER PROFILE =====
-// Each player has their own progress, synced to Firebase by name.
-// Falls back to localStorage if offline or Firebase unreachable.
+// Each player's progress is saved on this device. It also syncs between devices
+// once the device has been opened with the family's private link (…#family=CODE).
+// The code and the players' names are never in this file.
 let PLAYER = null; // current player name, lowercased for key
 let PLAYER_DISPLAY = null; // capitalized for display
-const DEFAULT_PLAYERS = ['James','Abigail','Mom','Dad'];
+let FAMILY = null;      // private family code, from the link or remembered on this device
+let FAMILY_NAMES = [];  // player names, loaded from the family's own record
+
+function loadFamily(){
+ // The code stays in the address on purpose: a bookmark or Home Screen icon made
+ // from this page then keeps working even if the browser clears its storage.
+ const m = (location.hash||'').match(/^#family=([A-Za-z0-9_-]{32,64})$/);
+ try{
+  if(m) localStorage.setItem('mathgarage_family', m[1]);
+  FAMILY = m ? m[1] : localStorage.getItem('mathgarage_family');
+  FAMILY_NAMES = JSON.parse(localStorage.getItem('mathgarage_names')||'[]');
+ }catch(e){ if(m) FAMILY = m[1]; }
+ if(!Array.isArray(FAMILY_NAMES)) FAMILY_NAMES = [];
+ updateTitle();
+}
+function updateTitle(){
+ const t = FAMILY_NAMES[0] ? `${FAMILY_NAMES[0]}'s Math Garage` : 'Math Garage';
+ document.title = t+' 🏎️';
+ document.getElementById('garage-title').textContent = '🏎️ '+t+' 🏁';
+}
+function loadFamilyNames(){
+ if(!FAMILY || !ensureFirebase()) return Promise.resolve();
+ return DB.ref('families/'+FAMILY+'/names').once('value').then(snap=>{
+  const v = snap.val();
+  if(!v) return;
+  FAMILY_NAMES = Object.values(v).filter(n=>typeof n==='string');
+  try{ localStorage.setItem('mathgarage_names', JSON.stringify(FAMILY_NAMES)); }catch(e){}
+  updateTitle();
+  if(document.getElementById('picker-overlay').style.display==='flex') renderPlayerButtons();
+ });
+}
+function playerRef(){ return DB.ref('families/'+FAMILY+'/players/'+PLAYER); }
+function pushToCloud(){
+ if(!FAMILY || !PLAYER || !STORE.data || !ensureFirebase()) return false;
+ playerRef().set(STORE.data).catch(e=>console.warn('cloud save failed', e.message));
+ return true;
+}
+// Players who already have progress on this device, so nobody has to retype a name.
+function localPlayers(){
+ const out = [];
+ try{
+  for(let i=0;i<localStorage.length;i++){
+   const k = localStorage.key(i);
+   if(k.startsWith('jamesmath_') && !['jamesmath_player','jamesmath_player_display'].includes(k)) out.push(displayName(k.slice(10)));
+  }
+ }catch(e){}
+ return out;
+}
+// Names used in the word problems
+function kidName(i){ return FAMILY_NAMES[i] || ['Max','Lily'][i]; }
 
 function sanitizeName(name){
  // Firebase keys can't contain . # $ [ ] / so strip them. Also lowercase for matching.
@@ -300,12 +352,14 @@ function displayName(name){
  return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
-function showPlayerPicker(){
- const overlay = document.getElementById('picker-overlay');
- overlay.style.display = 'flex';
+function renderPlayerButtons(){
  const btns = document.getElementById('player-buttons');
  btns.innerHTML = '';
- DEFAULT_PLAYERS.forEach(name=>{
+ const seen = new Set();
+ [...FAMILY_NAMES, ...localPlayers()].forEach(name=>{
+  const key = sanitizeName(name);
+  if(!key || seen.has(key)) return;
+  seen.add(key);
   const b = document.createElement('button');
   b.className = 'btn';
   b.style.cssText = 'padding:18px;font-size:1.1em';
@@ -313,6 +367,12 @@ function showPlayerPicker(){
   b.onclick = ()=>selectPlayer(name);
   btns.appendChild(b);
  });
+}
+
+function showPlayerPicker(){
+ document.getElementById('picker-overlay').style.display = 'flex';
+ document.getElementById('picker-status').textContent = '';
+ renderPlayerButtons();
  document.getElementById('custom-go').onclick = ()=>{
   const v = document.getElementById('custom-name').value.trim();
   if(v.length>0) selectPlayer(v);
@@ -325,6 +385,7 @@ function showPlayerPicker(){
 function selectPlayer(name){
  PLAYER = sanitizeName(name);
  PLAYER_DISPLAY = displayName(name);
+ STORE.data = null; // never carry one player's progress over to another
  try{ localStorage.setItem('jamesmath_player', PLAYER); localStorage.setItem('jamesmath_player_display', PLAYER_DISPLAY); }catch(e){}
  const status = document.getElementById('picker-status');
  status.textContent = 'Loading your progress…';
@@ -419,12 +480,14 @@ function loadProgress(){
 }
 
 function loadProgressFromCloud(){
- if(!ensureFirebase() || !PLAYER) return Promise.resolve();
- return DB.ref('players/'+PLAYER).once('value').then(snap=>{
+ if(!FAMILY || !PLAYER || !ensureFirebase()) return Promise.resolve();
+ const who = PLAYER;
+ return playerRef().once('value').then(snap=>{
+  if(PLAYER !== who) return; // player was switched while this was loading
   const cloudVal = snap.val();
   if(cloudVal){
    const cloudData = Object.assign(EMPTY_PROGRESS(), cloudVal);
-   const localData = STORE.data || EMPTY_PROGRESS();
+   const localData = loadProgress();
    // Always take whichever has MORE XP — this handles the case where
    // one device saved to cloud but another device has stale local data.
    if(cloudData.xp >= (localData.xp||0)){
@@ -432,7 +495,7 @@ function loadProgressFromCloud(){
    } else {
     // Local is ahead of cloud — push local to cloud to sync up
     STORE.data = localData;
-    try{ DB.ref('players/'+PLAYER).set(STORE.data); }catch(e){}
+    pushToCloud();
    }
    // Cache the winner locally
    try{localStorage.setItem('jamesmath_'+PLAYER, JSON.stringify(STORE.data))}catch(e){}
@@ -440,7 +503,7 @@ function loadProgressFromCloud(){
    // No cloud data yet — push local to cloud
    if(!STORE.data) loadProgress();
    if(STORE.data && STORE.data.xp > 0){
-    try{ DB.ref('players/'+PLAYER).set(STORE.data); }catch(e){}
+    pushToCloud();
    }
   }
  });
@@ -453,19 +516,8 @@ function saveProgress(){
   const key = PLAYER ? 'jamesmath_'+PLAYER : 'jamesmath';
   localStorage.setItem(key, JSON.stringify(STORE.data));
  }catch(e){}
- // Then push to cloud — retry ensureFirebase in case it wasn't ready before
- if(PLAYER){
-  if(ensureFirebase()){
-   try{ DB.ref('players/'+PLAYER).set(STORE.data); }catch(e){console.warn('cloud save failed', e);}
-  } else {
-   // Firebase not ready yet — try again in 2 seconds
-   setTimeout(()=>{
-    if(ensureFirebase()){
-     try{ DB.ref('players/'+PLAYER).set(STORE.data); }catch(e){}
-    }
-   }, 2000);
-  }
- }
+ // Then push to cloud — if Firebase isn't ready yet, try once more in 2 seconds
+ if(FAMILY && PLAYER && !pushToCloud()) setTimeout(pushToCloud, 2000);
 }
 
 // ===== CONTENT POOLS =====
@@ -602,7 +654,7 @@ function gen_add1(){ // single digit addition (math facts)
  const car = pick(CARS);
  const scenes = [
   `A ${car.name} has ${a} trophies from last season and wins ${b} more this season. How many trophies total?`,
-  `James has ${a} toy cars on his desk and Abigail gives him ${b} more. How many toy cars now?`,
+  `${kidName(0)} has ${a} toy cars on his desk and ${kidName(1)} gives him ${b} more. How many toy cars now?`,
   `A pit crew has ${a} wrenches in one toolbox and ${b} in another. How many wrenches in total?`,
   `A parking lot has ${a} supercars in one row and ${b} in the next row. How many supercars?`,
   `A race driver ate ${a} grapes before the race and ${b} after. How many grapes total?`,
@@ -620,10 +672,10 @@ function gen_sub1(){ // single digit subtraction (math facts)
  const animal = pick(ANIMALS);
  const scenes = [
   `A ${animal.a} had ${a} fish to eat. After eating ${b} of them, how many are left?`,
-  `James had ${a} stickers. He gave ${b} to a friend. How many does he have now?`,
+  `${kidName(0)} had ${a} stickers. He gave ${b} to a friend. How many does he have now?`,
   `There were ${a} birds on a fence. ${b} flew away. How many are still on the fence?`,
   `A pit crew had ${a} tires ready. They used ${b} on a car. How many tires are left?`,
-  `Abigail picked ${a} flowers. She put ${b} in a vase. How many are still in her hand?`,
+  `${kidName(1)} picked ${a} flowers. She put ${b} in a vase. How many are still in her hand?`,
  ];
  return {
   scene:pick(scenes),
@@ -1803,6 +1855,8 @@ function startDaily(){
 
 // ===== INIT =====
 function init(){
+ loadFamily();
+ loadFamilyNames().catch(e=>console.warn('names load failed', e.message));
  // Check if there's a saved player on this device
  let savedPlayer = null, savedDisplay = null;
  try{
